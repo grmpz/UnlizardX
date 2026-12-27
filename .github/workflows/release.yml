@@ -1,0 +1,48 @@
+# Pushing a tag such as v0.1.0 builds the installer and creates a draft release.
+# "Run workflow" on the Actions tab does the same build without a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create the release
+
+jobs:
+  release:
+    runs-on: windows-2025 # includes Rust and Inno Setup 6
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          }
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build installer
+        run: ./installer/build.ps1
+
+      - name: Write SHA256
+        run: |
+          $setup = Get-Item dist/UnlizardX-Setup-*.exe
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($setup.Name)" | Tee-Object "$setup.sha256"
+
+      - name: Create draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-Item dist/UnlizardX-Setup-*.exe
+          gh release create $env:GITHUB_REF_NAME $setup "$setup.sha256" --draft --verify-tag --generate-notes --title "UnlizardX $env:GITHUB_REF_NAME"
